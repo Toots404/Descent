@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Descent</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: black;
+      font-family: 'Courier New', monospace;
+      color: white;
+    }
+    #ui {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 10;
+      background: rgba(0,0,0,0.6);
+      padding: 10px 14px;
+      border-radius: 8px;
+      box-shadow: 0 0 15px rgba(0,0,0,0.8);
+    }
+    #dialogue {
+      position: absolute;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 70%;
+      background: rgba(0,0,0,0.75);
+      padding: 16px;
+      border-radius: 10px;
+      font-size: 14px;
+      opacity: 0;
+      transition: opacity 0.5s;
+    }
+    #crosshair {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      font-size: 18px;
+      pointer-events: none;
+      opacity: 0.8;
+    }
+    #blackout {
+      position: absolute;
+      inset: 0;
+      background: black;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 20;
+      transition: opacity 0.2s;
+    }
+  </style>
+</head>
+<body>
+
+<div id="ui">
+  <div>HP: <span id="hp">100</span></div>
+  <div>Flashlight: <span id="flash">ON</span></div>
+  <div>Area: <span id="area">Greenvale</span></div>
+</div>
+
+<div id="dialogue"></div>
+<div id="crosshair">+</div>
+<div id="blackout"></div>
+
+<script type="module">
+/* =========================
+   IMPORT THREE.JS
+========================= */
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import { PointerLockControls } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/controls/PointerLockControls.js';
+
+/* =========================
+   CORE GAME STATE
+========================= */
+const state = {
+  hp: 100,
+  sanity: 100,
+  stage: 0,
+  flashlight: true,
+  time: 0,
+  jumpscareReady: false,
+  corrupted: false
+};
+
+/* =========================
+   SCENE SETUP
+========================= */
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0x88cc88, 5, 60); // friendly RPG fog at first
+
+const camera = new THREE.PerspectiveCamera(
+  75,
+  window.innerWidth / window.innerHeight,
+  0.1,
+  1000
+);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(window.devicePixelRatio);
+document.body.appendChild(renderer.domElement);
+
+/* =========================
+   CONTROLS
+========================= */
+const controls = new PointerLockControls(camera, document.body);
+document.body.addEventListener('click', () => controls.lock());
+
+/* =========================
+   LIGHTING
+========================= */
+const ambient = new THREE.AmbientLight(0xffffff, 0.6);
+scene.add(ambient);
+
+const flashlight = new THREE.SpotLight(0xffffff, 2, 25, Math.PI / 6, 0.5, 1);
+flashlight.position.set(0, 0, 0);
+flashlight.target.position.set(0, 0, -1);
+camera.add(flashlight);
+camera.add(flashlight.target);
+scene.add(camera);
+
+/* =========================
+   WORLD GEOMETRY
+========================= */
+const floorGeo = new THREE.PlaneGeometry(200, 200);
+const floorMat = new THREE.MeshStandardMaterial({ color: 0x447744 });
+const floor = new THREE.Mesh(floorGeo, floorMat);
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+
+const walls = [];
+function createWall(x, z) {
+  const geo = new THREE.BoxGeometry(10, 6, 1);
+  const mat = new THREE.MeshStandardMaterial({ color: 0x668866 });
+  const wall = new THREE.Mesh(geo, mat);
+  wall.position.set(x, 3, z);
+  scene.add(wall);
+  walls.push(wall);
+}
+
+for (let i = -40; i <= 40; i += 20) {
+  createWall(i, -30);
+  createWall(i, 30);
+}
+
+/* =========================
+   NPC (FRIENDLY AT FIRST)
+========================= */
+const npcGeo = new THREE.BoxGeometry(1.5, 3, 1.5);
+const npcMat = new THREE.MeshStandardMaterial({ color: 0xddddff });
+const npc = new THREE.Mesh(npcGeo, npcMat);
+npc.position.set(5, 1.5, -10);
+scene.add(npc);
+
+/* =========================
+   AUDIO (PURE JS SYNTH)
+========================= */
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playTone(freq, duration, volume = 0.05) {
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.frequency.value = freq;
+  osc.type = 'sine';
+  gain.gain.value = volume;
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + duration);
+}
+
+/* =========================
+   DIALOGUE SYSTEM
+========================= */
+const dialogueBox = document.getElementById('dialogue');
+function say(text, time = 3000) {
+  dialogueBox.textContent = text;
+  dialogueBox.style.opacity = 1;
+  setTimeout(() => dialogueBox.style.opacity = 0, time);
+}
+
+say("Welcome, traveler. Greenvale is peaceful... for now.");
+
+/* =========================
+   INPUT
+========================= */
+const keys = {};
+document.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'KeyF') toggleFlashlight();
+});
+document.addEventListener('keyup', e => keys[e.code] = false);
+
+function toggleFlashlight() {
+  state.flashlight = !state.flashlight;
+  flashlight.intensity = state.flashlight ? 2 : 0;
+  document.getElementById('flash').textContent = state.flashlight ? 'ON' : 'OFF';
+}
+
+/* =========================
+   MOVEMENT
+========================= */
+const velocity = new THREE.Vector3();
+function updateMovement(dt) {
+  velocity.set(0, 0, 0);
+  if (keys['KeyW']) velocity.z -= 1;
+  if (keys['KeyS']) velocity.z += 1;
+  if (keys['KeyA']) velocity.x -= 1;
+  if (keys['KeyD']) velocity.x += 1;
+  velocity.normalize().multiplyScalar(6 * dt);
+  controls.moveRight(velocity.x);
+  controls.moveForward(velocity.z);
+}
+
+/* =========================
+   HORROR ESCALATION
+========================= */
+function escalateHorror() {
+  if (state.stage === 0 && state.time > 30) {
+    state.stage = 1;
+    scene.fog.color.set(0x222222);
+    ambient.intensity = 0.3;
+    say("...Why is it getting darker?");
+  }
+
+  if (state.stage === 1 && state.time > 60) {
+    state.stage = 2;
+    npc.material.color.set(0x111111);
+    say("The villager stops smiling.");
+  }
+
+  if (state.stage === 2 && state.time > 90) {
+    state.stage = 3;
+    state.jumpscareReady = true;
+    say("You feel like you're being watched.");
+  }
+}
+
+/* =========================
+   JUMPSCARE SYSTEM
+========================= */
+const blackout = document.getElementById('blackout');
+function jumpscare() {
+  blackout.style.opacity = 1;
+  playTone(40, 0.2, 0.3);
+  setTimeout(() => {
+    blackout.style.opacity = 0;
+    npc.position.set(camera.position.x, camera.position.y, camera.position.z - 0.5);
+    playTone(800, 0.1, 0.2);
+    state.hp -= 30;
+    document.getElementById('hp').textContent = state.hp;
+    say("IT'S RIGHT BEHIND YOU.", 2000);
+  }, 150);
+}
+
+/* =========================
+   GAME LOOP
+========================= */
+let last = performance.now();
+function animate(now) {
+  const dt = (now - last) / 1000;
+  last = now;
+  state.time += dt;
+
+  updateMovement(dt);
+  escalateHorror();
+
+  if (state.jumpscareReady && Math.random() < 0.002) {
+    state.jumpscareReady = false;
+    jumpscare();
+  }
+
+  npc.lookAt(camera.position);
+
+  renderer.render(scene, camera);
+  requestAnimationFrame(animate);
+}
+
+animate(performance.now());
+
+/* =========================
+   RESIZE
+========================= */
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+
+</body>
+</html>
